@@ -128,20 +128,6 @@ export default function DetalhesEcoponto() {
     router.push('/UserScreens/planeadorRota'); // garante que este ecrã existe
   };
 
-  // 👉 Adicionar como paragem (no planeador interno)
-  const adicionarComoParagem = () => {
-    if (!eco?.latitude || !eco?.longitude) {
-      return Alert.alert('Sem coordenadas', 'Este ecoponto não tem localização válida.');
-    }
-    addStop({
-      id: eco.id,
-      nome: eco.nome,
-      lat: eco.latitude,
-      lng: eco.longitude
-    });
-    router.push('/UserScreens/planeadorRota'); // garante que este ecrã existe
-  };
-
   if (loading) {
     return (
       <View style={{ flex: 1, backgroundColor: bg }}>
@@ -271,15 +257,6 @@ export default function DetalhesEcoponto() {
             >
               <Ionicons name="navigate" size={20} color="#fff" />
               <Text style={styles.actionBtnText}>Ir para o local</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: BRAND.accent }]}
-              onPress={adicionarComoParagem}
-              disabled={eco.latitude == null || eco.longitude == null}
-            >
-              <Ionicons name="add-circle-outline" size={20} color="#fff" />
-              <Text style={styles.actionBtnText}>Adicionar como paragem</Text>
             </TouchableOpacity>
 
             <TouchableOpacity

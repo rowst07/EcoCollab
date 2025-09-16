@@ -12,6 +12,10 @@
       "supportsTablet": true,
       "config": {
         "googleMapsApiKey": "AIzaSyAS3d3T9sENBlWoop-edE_xv017wpvUqxE"
+      },
+      "bundleIdentifier": "com.brunorito.EcoCollab",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
