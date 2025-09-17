@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Modal,
   ScrollView,
@@ -28,6 +28,24 @@ export default function PesquisaModal({
 }) {
   const [mostrarFiltros, setMostrarFiltros] = useState(true);
   const [mostrarHistorico, setMostrarHistorico] = useState(false);
+  const [classificacoesFirestore, setClassificacoesFirestore] = useState<string[]>(['3', '4', '5']);
+  // Buscar classificações únicas do Firestore ao abrir o modal
+  // Substitui por chamada real ao Firestore conforme o teu serviço
+  
+  useEffect(() => {
+    async function fetchClassificacoes() {
+      try {
+        // Exemplo: substitui por chamada real ao Firestore
+        // const vals = await FirestoreService.getClassificacoesUnicas();
+        // setClassificacoesFirestore(vals);
+        // MOCK: valores simulados
+        setClassificacoesFirestore(['3', '4', '5']);
+      } catch (e) {
+        setClassificacoesFirestore(['3', '4', '5']);
+      }
+    }
+    if (visible) fetchClassificacoes();
+  }, [visible]);
 
   const setFiltro = (k: string, v: any) =>
     setFiltros((prev: any) => ({ ...prev, [k]: v }));
@@ -139,17 +157,20 @@ export default function PesquisaModal({
               {/* Classificação mínima */}
               <Text style={styles.subTitle}>Classificação mínima</Text>
               <View style={styles.rowWrap}>
-                {(['todos', '3', '4', '5'] as const).map((c) => (
+                <TouchableOpacity
+                  key="todos"
+                  onPress={() => setFiltro('classificacao', 'todos')}
+                  style={[styles.chip, filtros.classificacao === 'todos' && styles.chipAtivo]}
+                >
+                  <Text style={[styles.chipText, filtros.classificacao === 'todos' && styles.chipTextAtivo]}>Todos</Text>
+                </TouchableOpacity>
+                {classificacoesFirestore.map((c) => (
                   <TouchableOpacity
                     key={c}
                     onPress={() => setFiltro('classificacao', c)}
                     style={[styles.chip, filtros.classificacao === c && styles.chipAtivo]}
                   >
-                    <Text
-                      style={[styles.chipText, filtros.classificacao === c && styles.chipTextAtivo]}
-                    >
-                      {c === 'todos' ? 'Todos' : `≥ ${c}★`}
-                    </Text>
+                    <Text style={[styles.chipText, filtros.classificacao === c && styles.chipTextAtivo]}>{`≥ ${c}★`}</Text>
                   </TouchableOpacity>
                 ))}
               </View>

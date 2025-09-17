@@ -684,3 +684,167 @@ export async function getUserRole(uid: string): Promise<Role> {
   const data = snap.data() as any;
   return (data.role ?? 'user') as Role;
 }
+
+// ===================== AVALIAÇÕES =====================
+
+export type AvaliacaoEstado = 'limpo' | 'cheio' | 'danificado' | 'inacessivel';
+
+export type AvaliacaoCreate = {
+  pontoId: string;
+  /** opcional, se quiseres ligar várias avaliações à mesma rota */
+  routeId?: string | null;
+
+  /** estado observado no local (UI atual usa 'limpo' por omissão) */
+  estado: AvaliacaoEstado;
+
+  /** 1..5 (opcional) */
+  rating?: number | null;
+
+  /** comentário opcional */
+  comentario?: string | null;
+
+  /** se fizeres upload para Storage, grava aqui a URL final */
+  fotoUrl?: string | null;
+
+  /** auditoria */
+  criadoPor: string;               // uid
+  criadoPorDisplay?: string | null;
+};
+
+export type AvaliacaoDoc = AvaliacaoCreate & {
+  id: string;
+  dataCriacao?: any;
+  dataAtualizacao?: any;
+};
+
+const avaliacoesCol = collection(db, 'avaliacoes');
+
+/** Cria uma avaliação para um ponto, com validação e logs de erro. */
+export async function addAvaliacao(data: AvaliacaoCreate): Promise<string> {
+  // validações mínimas para evitar writes inválidos
+  if (!data?.pontoId || !data?.criadoPor) {
+    const err: any = new Error('invalid-args: pontoId e criadoPor são obrigatórios');
+    err.code = 'invalid-args';
+    // log no terminal
+    console.error('[addAvaliacao] payload inválido', { data });
+    throw err;
+  }
+
+  const cleaned = {
+    ...data,
+    routeId: data.routeId ?? null,
+    rating: typeof data.rating === 'number' ? data.rating : null,
+    comentario: data.comentario ?? null,
+    fotoUrl: data.fotoUrl ?? null,
+    dataCriacao: serverTimestamp(),
+    dataAtualizacao: serverTimestamp(),
+  };
+
+  try {
+    const ref = await addDoc(avaliacoesCol, cleaned);
+    // log útil para debugging
+    console.log('[addAvaliacao] created', { id: ref.id, pontoId: data.pontoId, criadoPor: data.criadoPor });
+    return ref.id;
+  } catch (e: any) {
+    // log detalhado no terminal com código de erro do Firebase
+    console.error('[addAvaliacao] Firestore error', { code: e?.code, message: e?.message, payload: cleaned });
+    throw e;
+  }
+}
+
+/** Subscrição às avaliações de um ponto (ordenadas por mais recentes). */
+export function subscribeAvaliacoesByPonto(
+  pontoId: string,
+  onData: (rows: AvaliacaoDoc[]) => void,
+  maxRows = 100
+): Unsubscribe {
+  const qRef = query(
+    avaliacoesCol,
+    where('pontoId', '==', pontoId),
+    orderBy('dataCriacao', 'desc'),
+    limit(maxRows)
+  );
+  return onSnapshot(qRef, (snap) => {
+    const rows: AvaliacaoDoc[] = [];
+    snap.forEach((d) => rows.push({ id: d.id, ...(d.data() as any) } as AvaliacaoDoc));
+    onData(rows);
+  });
+}
+
+/**
+ * Resumo rápido (média e contagem) por ponto, calculado no cliente.
+ */
+export function subscribeAvaliacaoResumo(
+  pontoId: string,
+  onData: (summary: { avg: number | null; count: number; lastEstado: AvaliacaoEstado | null }) => void,
+  maxRows = 100
+): Unsubscribe {
+  return subscribeAvaliacoesByPonto(pontoId, (rows) => {
+    const ratings = rows.map(r => r.rating).filter((n): n is number => typeof n === 'number' && isFinite(n));
+    const count = ratings.length;
+    const avg = count ? Number((ratings.reduce((a, b) => a + b, 0) / count).toFixed(2)) : null;
+    const lastEstado = rows[0]?.estado ?? null;
+    onData({ avg, count, lastEstado });
+  }, maxRows);
+}
+
+// ===================== ROTAS (HISTÓRICO) =====================
+
+export type RotaStatus = 'rascunho' | 'em-curso' | 'cancelada' | 'concluida';
+
+export type RotaConcluida = {
+  id: string;
+  uid: string;                // utilizador dono da rota
+  nome?: string;              // opcional: “Rota X”
+  origem?: string;            // ex.: “Casa” ou endereço
+  destino?: string;           // ex.: “Ecoponto Rua X”
+  distanciaKm?: number;       // distância total (km)
+  duracaoMin?: number;        // duração total (min)
+  dataConclusao?: any;        // Timestamp | Date | ISO | {seconds:number}
+  status?: RotaStatus;        // deve ser "concluida" para aparecer no histórico
+};
+
+const rotasCol = collection(db, 'rotas');
+
+/** (Opcional) Criar registo de rota concluída */
+export async function addRotaConcluida(data: Omit<RotaConcluida, 'id'>): Promise<string> {
+  const cleaned = pruneUndefined({
+    ...data,
+    status: data.status ?? 'concluida',
+    dataConclusao: data.dataConclusao ?? serverTimestamp(),
+    dataAtualizacao: serverTimestamp(),
+  });
+  const ref = await addDoc(rotasCol, cleaned as any);
+  return ref.id;
+}
+
+/** Subscrição às rotas concluídas do utilizador, mais recentes primeiro */
+export function subscribeRotasConcluidas(
+  uid: string,
+  onData: (list: RotaConcluida[]) => void
+): Unsubscribe {
+  // Nota: esta query com where+where+orderBy pode pedir um índice composto no Firestore.
+  // Se o console acusar erro, cria o índice (uid ==, status ==, orderBy dataConclusao desc).
+  const qy = query(
+    rotasCol,
+    where('uid', '==', uid),
+    where('status', '==', 'concluida'),
+    orderBy('dataConclusao', 'desc')
+  );
+  return onSnapshot(qy, (snap) => {
+    const list: RotaConcluida[] = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    onData(list);
+  });
+}
+
+/** (Opcional) Detalhe de rota por ID */
+export function subscribeRotaById(
+  id: string,
+  cb: (d: RotaConcluida | null) => void
+): Unsubscribe {
+  const ref = doc(rotasCol, id);
+  return onSnapshot(ref, (snap) => {
+    if (!snap.exists()) return cb(null);
+    cb({ id: snap.id, ...(snap.data() as any) } as RotaConcluida);
+  });
+}

@@ -1,4 +1,5 @@
 // components/route/StopList.tsx
+import { THEME } from '@/constants/Colors';
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
@@ -56,7 +57,7 @@ export const StopList = ({
 const styles = StyleSheet.create({
   row: { flexDirection:'row', alignItems:'center', gap:8 },
   dot: { width:12, height:12, borderRadius:6 },
-  title: { fontWeight:'800' },
+  title: { fontWeight:'800', color: THEME.dark.card },
 
   item: {
     flexDirection:'row',
@@ -71,8 +72,8 @@ const styles = StyleSheet.create({
     alignItems:'center', justifyContent:'center',
   },
   badgeTxt: { color:'#fff', fontWeight:'900', fontSize:12 },
-  itemTitle: { fontWeight:'800' },
-  itemSub: { fontSize:12, opacity:0.7 },
+  itemTitle: { fontWeight:'800', color: THEME.dark.card },
+  itemSub: { fontSize:12, opacity:0.7, color: THEME.dark.card },
   hintTxt: { color:'#fff', fontWeight:'700', flex:1, fontSize:12 },
 
   trash: {

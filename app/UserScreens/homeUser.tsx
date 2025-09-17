@@ -2,12 +2,12 @@ import MapView, { Callout, Marker, PROVIDER_GOOGLE } from "@/components/MapView"
 import PesquisaModal from '@/components/modals/PesquisaModal';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 // 🔥 serviço Firestore
 import { MAP_STYLE_DARK } from '@/constants/Map';
-import { subscribePontosRecolha, type PontoMarker } from '@/services/FirestoreService';
+import { subscribeAvaliacaoResumo, subscribePontosRecolha, type PontoMarker } from '@/services/FirestoreService';
 
 // ✅ hook de role
 import { useMyRole } from '@/hooks/useMyRole';
@@ -68,6 +68,37 @@ export default function HomeUser() {
     });
   }, [ecopontos, pesquisa, filtros]);
 
+  // 🔢 Média e contagem (cacheadas)
+  const [medias, setMedias] = useState<Record<string, { avg: number; count: number }>>({});
+  const ratingUnsubsRef = useRef<Record<string, () => void>>({});
+
+  function ensureRatingSub(pontoId: string) {
+    if (medias[pontoId] || ratingUnsubsRef.current[pontoId]) return;
+    const unsub = subscribeAvaliacaoResumo(pontoId, ({ avg, count }) => {
+      setMedias((prev) => ({
+        ...prev,
+        [pontoId]: { avg: Number.isFinite(avg) ? (avg as number) : 0, count: count ?? 0 },
+      }));
+    });
+    ratingUnsubsRef.current[pontoId] = unsub;
+  }
+
+  // ✅ subscreve TODOS os pontos filtrados (limite de segurança) — garante média pronta no callout
+  useEffect(() => {
+    const LIMIT = 200; // ajusta consoante a escala do teu projeto
+    filtrados.slice(0, LIMIT).forEach((p) => ensureRatingSub(p.id));
+  }, [filtrados]);
+
+  // cleanup total ao desmontar
+  useEffect(() => {
+    return () => {
+      Object.values(ratingUnsubsRef.current).forEach((u) => {
+        try { u(); } catch {}
+      });
+      ratingUnsubsRef.current = {};
+    };
+  }, []);
+
   const abrirDetalhes = (eco: PontoMarker) => {
     router.push({ pathname: '/UserScreens/detalhesEcoponto', params: { id: eco.id } });
   };
@@ -84,19 +115,14 @@ export default function HomeUser() {
   };
 
   const renderEstrelas = (n: number | undefined) => {
-    const score = Math.max(0, Math.min(5, Math.floor(n ?? 0)));
-    return (
-      <View style={styles.estrelasRow}>
-        {[1, 2, 3, 4, 5].map((i) => (
-          <Ionicons
-            key={i}
-            name={i <= score ? 'star' : 'star-outline'}
-            size={16}
-            color="#FFA000"
-          />
-        ))}
-      </View>
-    );
+    const val = typeof n === 'number' && isFinite(n) ? Math.max(0, Math.min(5, n)) : 0;
+    const stars = [];
+    for (let i = 1; i <= 5; i++) {
+      const diff = val - i;
+      const icon = diff >= 0 ? 'star' : diff > -1 && diff > -0.75 ? 'star-half' : 'star-outline';
+      stars.push(<Ionicons key={i} name={icon as any} size={16} color="#FFA000" />);
+    }
+    return <View style={styles.estrelasRow}>{stars}</View>;
   };
 
   return (
@@ -122,29 +148,55 @@ export default function HomeUser() {
           longitudeDelta: 0.02,
         }}
         customMapStyle={MAP_STYLE_DARK}
-        loadingEnabled
       >
-        {filtrados.map((e) => (
-          <Marker key={e.id} coordinate={{ latitude: e.latitude, longitude: e.longitude }}>
-            <Callout tooltip onPress={() => abrirDetalhes(e)}>
-              <View style={styles.calloutCard}>
-                <Text style={styles.calloutTitle}>{e.nome}</Text>
+        {filtrados.map((e) => {
+          const mediaObj = medias[e.id];
+          const hasAvg = typeof mediaObj?.avg === 'number' && isFinite(mediaObj.avg);
+          const avg = hasAvg
+            ? mediaObj!.avg
+            : (typeof e.classificacao === 'number' && isFinite(e.classificacao) ? e.classificacao : NaN);
+          const count =
+            typeof mediaObj?.count === 'number' && isFinite(mediaObj.count)
+              ? mediaObj.count
+              : (typeof (e as any).numAvaliacoes === 'number' ? (e as any).numAvaliacoes : 0);
 
-                {renderCirculosTipos(e)}
+          return (
+            <Marker
+              key={e.id}
+              coordinate={{ latitude: e.latitude, longitude: e.longitude }}
+            >
+              <Callout
+                // Evita conflitos de propagação; abre sempre os detalhes ao tocar no callout
+                onPress={() => abrirDetalhes(e)}
+                // Garante que a subscrição da média já ficou ativa ao iniciar o toque
+                onPressIn={() => ensureRatingSub(e.id)}
+                // Tooltips custom têm problemas de toque no Android; usa-os só no iOS (opcional) ou remove de todo
+                tooltip={Platform.OS === 'ios' ? true : false}
+              >
+                <View style={styles.calloutCard}>
+                  <Text style={styles.calloutTitle}>{e.nome}</Text>
 
-                <View style={styles.classRow}>
-                  {renderEstrelas(e.classificacao)}
-                  <Text style={styles.classText}>{(e.classificacao ?? 0).toFixed(1)}</Text>
+                  {renderCirculosTipos(e)}
+
+                  <View style={styles.classRow}>
+                    {renderEstrelas(Number.isFinite(avg) ? avg : 0)}
+                    <Text style={styles.classText}>
+                      {' '}
+                      {Number.isFinite(avg) ? avg.toFixed(1) : '–'}{' '}
+                      <Text style={{ color: '#d0d0d0' }}>{`(${count || 0})`}</Text>
+                    </Text>
+                  </View>
+
+                  {/* Mantém o botão por estética; já não dependemos dele para navegar */}
+                  <View style={styles.infoBtn}>
+                    <Ionicons name="information-circle" size={18} color="#fff" />
+                    <Text style={styles.infoBtnText}>Detalhes</Text>
+                  </View>
                 </View>
-
-                <TouchableOpacity style={styles.infoBtn} onPress={() => abrirDetalhes(e)}>
-                  <Ionicons name="information-circle" size={18} color="#fff" />
-                  <Text style={styles.infoBtnText}>Detalhes</Text>
-                </TouchableOpacity>
-              </View>
-            </Callout>
-          </Marker>
-        ))}
+              </Callout>
+            </Marker>
+          );
+        })}
       </MapView>
 
       {/* Botão flutuante para criar novo ponto */}

@@ -13,19 +13,19 @@ export const TransportToggle: React.FC<Props> = ({ value, onChange }) => {
   return (
     <View style={styles.wrap}>
       <TouchableOpacity
-        style={[styles.item, value === 'walking' && styles.itemActive]}
-        onPress={() => onChange('walking')}
-      >
-        <Ionicons name="walk-outline" size={18} color={value==='walking' ? '#fff' : '#111'} />
-        <Text style={[styles.text, value === 'walking' && styles.textActive]}>A pé</Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity
         style={[styles.item, value === 'driving' && styles.itemActive]}
         onPress={() => onChange('driving')}
       >
         <Ionicons name="car-outline" size={18} color={value==='driving' ? '#fff' : '#111'} />
         <Text style={[styles.text, value === 'driving' && styles.textActive]}>Carro</Text>
+      </TouchableOpacity>
+      
+      <TouchableOpacity
+        style={[styles.item, value === 'walking' && styles.itemActive]}
+        onPress={() => onChange('walking')}
+      >
+        <Ionicons name="walk-outline" size={18} color={value==='walking' ? '#fff' : '#111'} />
+        <Text style={[styles.text, value === 'walking' && styles.textActive]}>A pé</Text>
       </TouchableOpacity>
     </View>
   );

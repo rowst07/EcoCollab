@@ -2,12 +2,15 @@
 import { useUserDoc } from '@/hooks/useUserDoc';
 import { useAuth } from '@/services/AuthContext';
 import {
-  subscribeMinhasRetomas, // retomas favoritas
+  subscribeMinhasRetomas, // contar retomas do utilizador
   subscribePontosFavoritos,
+  // 👇 NOVO: subscrição de rotas concluídas
+  subscribeRotasConcluidas,
   subscribeUserFavorites,
   subscribeUserStats,
-  type PontoRecolhaDoc, // pontos favoritos
+  type PontoRecolhaDoc,
   type RetomaDoc,
+  type RotaConcluida,
   type UserStats,
 } from '@/services/FirestoreService';
 import { Feather, Ionicons } from '@expo/vector-icons';
@@ -25,10 +28,42 @@ import {
 
 import { BRAND, THEME } from '@/constants/Colors';
 
+// Helpers locais para formatar valores de rota
+function toDate(d: any): Date | null {
+  if (!d) return null;
+  // Firestore Timestamp
+  if (typeof d?.toDate === 'function') return d.toDate();
+  if (typeof d?.seconds === 'number') return new Date(d.seconds * 1000);
+  // ISO/string/number
+  const dt = new Date(d);
+  return isNaN(dt.getTime()) ? null : dt;
+}
+function formatDateShort(d: any) {
+  const dt = toDate(d);
+  if (!dt) return '—';
+  // PT-PT curto: 12/09/2025 14:32
+  return dt.toLocaleString('pt-PT', {
+    day: '2-digit', month: '2-digit', year: '2-digit',
+    hour: '2-digit', minute: '2-digit',
+  });
+}
+function formatDist(km?: number) {
+  if (!km && km !== 0) return '—';
+  if (km < 1) return `${Math.round(km * 1000)} m`;
+  return `${km.toFixed(1)} km`;
+}
+function formatDur(min?: number) {
+  if (!min && min !== 0) return '—';
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return h > 0 ? `${h}h ${m}m` : `${m} min`;
+}
+
 export default function Perfil() {
   const router = useRouter();
   const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
   const T = THEME[scheme];
+
   const { userDoc, loading } = useUserDoc();
   const { user } = useAuth();
 
@@ -44,6 +79,9 @@ export default function Perfil() {
   // favoritos
   const [favRetomas, setFavRetomas] = useState<RetomaDoc[]>([]);
   const [favPontos, setFavPontos] = useState<PontoRecolhaDoc[]>([]);
+
+  // 👇 NOVO: histórico de rotas concluídas
+  const [rotasConcluidas, setRotasConcluidas] = useState<RotaConcluida[]>([]);
 
   // tab local
   const [activeTab, setActiveTab] = useState<'historico' | 'favoritos'>('historico');
@@ -77,10 +115,17 @@ export default function Perfil() {
     return () => unsub();
   }, [user?.uid]);
 
+  // 👇 NOVO: subscrever rotas concluídas
+  useEffect(() => {
+    if (!user?.uid) return;
+    const unsub = subscribeRotasConcluidas(user.uid, setRotasConcluidas);
+    return () => unsub();
+  }, [user?.uid]);
+
   const totalIntervencoes = stats.pontosCriados + stats.reportes;
 
   return (
-    <View style={[styles.wrapper, { backgroundColor: THEME.dark.bgOther }]}>
+    <View style={[styles.wrapper, { backgroundColor: T.bgOther }]}>
       {/* Header com título e ícones */}
       <View style={styles.header}>
         <Text style={[styles.title, { color: T.text }]}>Perfil</Text>
@@ -173,25 +218,46 @@ export default function Perfil() {
 
       {/* Conteúdo das tabs */}
       {activeTab === 'historico' ? (
-        <View style={styles.historySection}>
-          <TouchableOpacity
-            style={[styles.historyItem, { backgroundColor: T.card, borderColor: T.border }]}
-          >
-            <Text style={[styles.historyText, { color: T.textInput }]}>
-              Histórico de Recompensas
-            </Text>
-            <Feather name="chevron-right" size={18} color={T.icon} />
-          </TouchableOpacity>
+        // ====== HISTÓRICO DE ROTAS CONCLUÍDAS ======
+        <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
+          <View style={{ marginTop: 6 }}>
+            <Text style={[styles.groupTitle, { color: T.text }]}>Rotas concluídas</Text>
 
-          <TouchableOpacity
-            style={[styles.historyItem, { backgroundColor: T.card, borderColor: T.border }]}
-          >
-            <Text style={[styles.historyText, { color: T.textInput }]}>
-              Histórico de Reciclagem
-            </Text>
-            <Feather name="chevron-right" size={18} color={T.icon} />
-          </TouchableOpacity>
-        </View>
+            {rotasConcluidas.length === 0 ? (
+              <Text style={[styles.emptyText, { color: T.textMuted }]}>
+                Ainda não tens rotas concluídas.
+              </Text>
+            ) : (
+              rotasConcluidas.map((r) => {
+                const titulo =
+                  r?.origem && r?.destino ? `${r.origem} → ${r.destino}` : (r?.nome ?? 'Rota');
+                return (
+                  <TouchableOpacity
+                    key={r.id}
+                    onPress={() => router.push(`/UserScreens/detalhesRota?id=${r.id}`)}
+                    style={[styles.cardRow, { backgroundColor: T.card, borderColor: T.border }]}
+                    activeOpacity={0.85}
+                  >
+                    <View style={styles.cardRowLeft}>
+                      <View style={styles.thumb}>
+                        <Ionicons name="navigate-outline" size={20} color="#999" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text numberOfLines={1} style={[styles.cardTitle, { color: T.textInput }]}>
+                          {titulo}
+                        </Text>
+                        <Text numberOfLines={1} style={[styles.cardSub, { color: T.textMuted }]}>
+                          {formatDateShort(r.dataConclusao)} · {formatDist(r.distanciaKm)} · {formatDur(r.duracaoMin)}
+                        </Text>
+                      </View>
+                    </View>
+                    <Feather name="chevron-right" size={18} color={T.icon} />
+                  </TouchableOpacity>
+                );
+              })
+            )}
+          </View>
+        </ScrollView>
       ) : (
         // ====== FAVORITOS ======
         <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
@@ -247,7 +313,7 @@ export default function Perfil() {
                   activeOpacity={0.85}
                 >
                   <View style={styles.cardRowLeft}>
-                    <View style={styles.thumb}>
+                    <View className="thumb" style={styles.thumb}>
                       {p.fotoUrl ? (
                         <Image source={{ uri: p.fotoUrl }} style={styles.thumbImg} />
                       ) : (
@@ -364,24 +430,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
 
-  historySection: {
-    marginTop: 4,
-    gap: 12,
-  },
-  historyItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  historyText: {
-    fontSize: 16,
-  },
-
-  // Favoritos
+  // Favoritos + Histórico (cards)
   groupTitle: {
     fontSize: 18,
     fontWeight: '800',

@@ -1,23 +1,24 @@
+// app/UserScreens/planeadorRota.tsx
 import MapView, {
   Callout,
   Marker,
   Polyline,
   PROVIDER_GOOGLE,
-  type MapViewRef, // 👈 importa o tipo do wrapper
+  type MapViewRef,
 } from '@/components/MapView';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Dimensions,
   LayoutChangeEvent,
   Linking,
-  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
-  View,
+  View
 } from 'react-native';
 
 import { BRAND, THEME } from '@/constants/Colors';
@@ -25,17 +26,19 @@ import { MAP_STYLE_DARK } from '@/constants/Map';
 import { useThemeColor } from '@/hooks/useThemeColor';
 import { useRoutePlanner } from '@/services/RoutePlannerContext';
 
+import { AvaliacaoModal } from '@/components/modals/AvaliacaoModal';
 import { StopPickerModal } from '@/components/modals/StopPickerModal';
 import { RouteKPIs } from '@/components/routes/RouteKPIs';
 import { StopList } from '@/components/routes/StopList';
 import { TransportToggle } from '@/components/routes/TransportToggle';
 import { subscribePontosRecolha, type PontoMarker } from '@/services/FirestoreService';
+import * as LocTracker from '@/services/LocationTracker';
+import * as NotificationsSvc from '@/services/Notifications';
 
 const { height: SCREEN_H } = Dimensions.get('window');
 
 // ---------- helpers: fit robusto, anti-outlier e traço dinâmico ----------
 
-/** Constrói pontos para o fit: origem+paragens+destino+polyline (decimada). */
 function buildFitPoints(args: {
   origin?: { lat:number; lng:number };
   destination?: { lat:number; lng:number };
@@ -46,8 +49,6 @@ function buildFitPoints(args: {
   if (args.origin) base.push({ latitude: args.origin.lat, longitude: args.origin.lng });
   if (args.destination) base.push({ latitude: args.destination.lat, longitude: args.destination.lng });
   args.stops.forEach(s => base.push({ latitude: s.lat, longitude: s.lng }));
-
-  // inclui polyline decimada (máx 200 pts)
   if (args.coords?.length) {
     const filtered = args.coords.filter(c => Number.isFinite(c.latitude) && Number.isFinite(c.longitude));
     const maxPts = 200;
@@ -55,8 +56,6 @@ function buildFitPoints(args: {
     for (let i = 0; i < filtered.length; i += step) base.push(filtered[i]);
     if (filtered.length) base.push(filtered[filtered.length - 1]);
   }
-
-  // remover duplicados básicos
   const seen = new Set<string>();
   return base.filter(p => {
     const k = `${p.latitude.toFixed(6)}|${p.longitude.toFixed(6)}`;
@@ -66,7 +65,7 @@ function buildFitPoints(args: {
   });
 }
 
-const EARTH_R = 6371; // km
+const EARTH_R = 6371;
 function kmDistance(a:{latitude:number;longitude:number}, b:{latitude:number;longitude:number}) {
   const toRad = (d:number)=> (d*Math.PI)/180;
   const dLat = toRad(b.latitude - a.latitude);
@@ -76,26 +75,37 @@ function kmDistance(a:{latitude:number;longitude:number}, b:{latitude:number;lon
   return 2*EARTH_R*Math.asin(Math.min(1, Math.sqrt(s)));
 }
 
-/** Remove outliers (0,0; inválidos; e pontos a >120km do centro do cluster). */
-function sanitizePoints(pts: {latitude:number;longitude:number}[]) {
+/** Remove outliers e valida; depois reinsere origem/destino para garantir visibilidade. */
+function sanitizePoints(
+  pts: {latitude:number;longitude:number}[],
+  mustKeep: {latitude:number;longitude:number}[] = []
+) {
   const valid = pts.filter(p =>
     Number.isFinite(p.latitude) && Number.isFinite(p.longitude) &&
     Math.abs(p.latitude) <= 85 && Math.abs(p.longitude) <= 180 &&
     !(p.latitude === 0 && p.longitude === 0)
   );
-  if (valid.length <= 2) return valid;
+  if (valid.length <= 2) return [...mustKeep, ...valid];
 
   const cx = valid.reduce((s,p)=>s+p.latitude,0)/valid.length;
   const cy = valid.reduce((s,p)=>s+p.longitude,0)/valid.length;
   const center = { latitude: cx, longitude: cy };
+  const THRESH_KM = 120;
+  const filtered = valid.filter(p => kmDistance(center, p) <= THRESH_KM);
 
-  const THRESH_KM = 120; // urbano/regional — evita "mapamundo"
-  return valid.filter(p => kmDistance(center, p) <= THRESH_KM);
+  const merged = [...mustKeep, ...filtered];
+  const seen = new Set<string>();
+  return merged.filter(p => {
+    const k = `${p.latitude.toFixed(6)}|${p.longitude.toFixed(6)}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 /** Região com limites de zoom rígidos e compensação pela aba inferior. */
-const MIN_DELTA = 0.035; // “piso” maior para veres o destino sempre
-const MAX_DELTA = 0.18;  // evita afastar excessivamente
+const MIN_DELTA = 0.035;
+const MAX_DELTA = 0.18;
 function regionForPoints(
   pts: { latitude:number; longitude:number }[],
   extraBottomPx = 0,
@@ -109,8 +119,8 @@ function regionForPoints(
     minLng = Math.min(minLng, p.longitude);
     maxLng = Math.max(maxLng, p.longitude);
   }
-  const margin = 1.08; // um pouco mais de margem
-  const vPadFactor = 1 + Math.min(0.35, extraBottomPx / screenH); // até +35% em baixo
+  const margin = 1.08;
+  const vPadFactor = 1 + Math.min(0.35, extraBottomPx / screenH);
   const latDelta = Math.min(Math.max((maxLat - minLat) * margin * vPadFactor, MIN_DELTA), MAX_DELTA);
   const lngDelta = Math.min(Math.max((maxLng - minLng) * margin, MIN_DELTA), MAX_DELTA);
   return {
@@ -121,13 +131,12 @@ function regionForPoints(
   };
 }
 
-/** Larguras “Google-like” mais finas e dinâmicas pelo zoom. */
 function widthForDelta(latDelta: number | undefined) {
   if (!latDelta || !Number.isFinite(latDelta)) return { inner: 6, mid: 8, outer: 10 };
-  const scale = Math.max(0.7, Math.min(1.4, 0.5 / latDelta)); // clamp inverso ao zoom
-  const inner = Math.round(4 * scale); // verde
-  const mid   = Math.round(inner + 2); // aro claro
-  const outer = Math.round(mid + 2);   // contorno
+  const scale = Math.max(0.7, Math.min(1.4, 0.5 / latDelta));
+  const inner = Math.round(4 * scale);
+  const mid   = Math.round(inner + 2);
+  const outer = Math.round(mid + 2);
   return {
     inner: Math.min(Math.max(inner, 3), 9),
     mid:   Math.min(Math.max(mid,   5), 12),
@@ -135,37 +144,40 @@ function widthForDelta(latDelta: number | undefined) {
   };
 }
 
-/** Pin grande e elegante (gota) */
 const BigPin: React.FC<{ color?: string }> = ({ color = '#EAB308' }) => (
   <View style={{ alignItems: 'center' }}>
     <View
       style={{
-        width: 34,
-        height: 34,
-        borderRadius: 17,
+        width: 40,
+        height: 40,
+        borderRadius: 20,
         backgroundColor: color,
         borderWidth: 3,
         borderColor: '#fff',
-        transform: [{ rotate: '45deg' }],
         shadowColor: '#000',
-        shadowOpacity: 0.35,
-        shadowRadius: 5,
-        elevation: 7,
+        shadowOpacity: 0.5,
+        shadowRadius: 8,
+        elevation: 12,
+        justifyContent: 'center',
+        alignItems: 'center',
       }}
-    />
-    <View
-      style={{
-        position: 'absolute',
-        width: 12,
-        height: 12,
-        borderRadius: 6,
-        backgroundColor: '#fff',
-        top: 9,
-        left: 9,
-        opacity: 0.85,
-        transform: [{ rotate: '-45deg' }],
-      }}
-    />
+    >
+      <View
+        style={{
+          width: 20,
+          height: 20,
+          borderRadius: 10,
+          backgroundColor: '#fff',
+          opacity: 0.95,
+          borderWidth: 2,
+          borderColor: color,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}
+      >
+        <Ionicons name="add-circle" size={16} color={color} style={{ opacity: 0.85 }} />
+      </View>
+    </View>
   </View>
 );
 
@@ -184,30 +196,41 @@ const MarkerBubble = ({ label, bg = '#000' }: { label: string; bg?: string }) =>
   </View>
 );
 
-// ------------------- componente -------------------
+// -------- componente --------
 
 export default function PlaneadorRota() {
   const router = useRouter();
-  const { state, setMode, setOriginToCurrent, addStop, removeStop } = useRoutePlanner();
+  const { state, setMode, setOriginToCurrent, addStop, removeStop, resetRoute } = useRoutePlanner();
 
-  const bg = useThemeColor('bg');
   const text = useThemeColor('text');
   const muted = useThemeColor('textMuted');
   const border = useThemeColor('border');
-  const card = useThemeColor('card');
 
-  const mapRef = useRef<MapViewRef>(null); // 👈 ref tipado pelo wrapper
+  const mapRef = useRef<MapViewRef>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [evaOpen, setEvaOpen] = useState(false);
+
+  // 👇 novo flag: só mostra “Concluir rota” depois de enviar para o mapa
+  const [hasSentToMap, setHasSentToMap] = useState(false);
+
   const [bottomH, setBottomH] = useState(0);
   const [currentLatDelta, setCurrentLatDelta] = useState<number | undefined>(undefined);
 
-  // ✅ memoriza último destino válido para não “piscar/desaparecer” durante updates
-  const destRef = useRef<{ id: string; lat: number; lng: number; nome?: string } | null>(null);
-  useEffect(() => {
-    if (state.destination) destRef.current = state.destination;
-  }, [state.destination]);
+  // modo predefinido
+  useEffect(() => { setMode('driving'); }, []);
 
-  // todos os ecopontos aprovados
+  // destino memo p/ não “piscar”
+  const destRef = useRef<{ id: string; lat: number; lng: number; nome?: string } | null>(null);
+  useEffect(() => { if (state.destination) destRef.current = state.destination; }, [state.destination]);
+
+  // esconder pins imediatamente após click (anti-flicker)
+  const localHiddenIds = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const still = new Set(state.stops.map(s => s.id));
+    [...localHiddenIds.current].forEach(id => { if (!still.has(id)) localHiddenIds.current.delete(id); });
+  }, [state.stops]);
+
+  // todos os ecopontos
   const [pontos, setPontos] = useState<PontoMarker[]>([]);
   useEffect(() => {
     const unsub = subscribePontosRecolha({
@@ -215,11 +238,7 @@ export default function PlaneadorRota() {
       onData: (list) => {
         setPontos(
           list.filter(
-            (p) =>
-              typeof p.latitude === 'number' &&
-              isFinite(p.latitude) &&
-              typeof p.longitude === 'number' &&
-              isFinite(p.longitude)
+            (p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude)
           )
         );
       },
@@ -228,176 +247,179 @@ export default function PlaneadorRota() {
   }, []);
 
   useEffect(() => {
-    setOriginToCurrent().catch(() =>
-      Alert.alert('Localização', 'Ativa a localização para iniciar a rota.')
-    );
+    setOriginToCurrent().catch(() => Alert.alert('Localização', 'Ativa a localização para iniciar a rota.'));
   }, []);
 
-  /** Ajusta a vista – usa polyline + pontos do percurso com limites rígidos e outlier-filter. */
+  // limpa rota ao sair
+  useEffect(() => () => { resetRoute?.(); }, []);
+
+  /** Ajusta a vista garantindo origem/destino */
   const fitRoute = () => {
+    const mustKeep: {latitude:number;longitude:number}[] = [];
+    if (state.origin) mustKeep.push({ latitude: state.origin.lat, longitude: state.origin.lng });
+    const d = state.destination || destRef.current;
+    if (d) mustKeep.push({ latitude: d.lat, longitude: d.lng });
+
     const raw = buildFitPoints({
       origin: state.origin,
-      destination: state.destination || destRef.current || undefined,
+      destination: d || undefined,
       stops: state.stops,
       coords: state.coords,
     });
-    const pts = sanitizePoints(raw);
+    const pts = sanitizePoints(raw, mustKeep);
     if (!mapRef.current || pts.length === 0) return;
 
     if (pts.length === 1) {
-      mapRef.current.animateToRegion(
-        { ...pts[0], latitudeDelta: 0.06, longitudeDelta: 0.06 },
-        450
-      );
+      mapRef.current.animateToRegion({ ...pts[0], latitudeDelta: 0.06, longitudeDelta: 0.06 }, 450);
       return;
     }
-
-    // região controlada (north-up; sem tilt/rotate)
     const region = regionForPoints(pts, bottomH);
     mapRef.current.animateToRegion(region, 500);
   };
 
-  // recentra quando muda e mantém zoom “direito”
-  useEffect(() => {
-    fitRoute();
-  }, [state.origin, state.destination, state.stops, state.coords, bottomH]);
+  // recentra quando muda
+  useEffect(() => { fitRoute(); }, [state.origin, state.destination, state.stops, state.coords, bottomH]);
 
-  // capturar latDelta actual para escalar a largura do traço
   const onRegionChangeComplete = (region: any) => {
-    if (region?.latitudeDelta && isFinite(region.latitudeDelta)) {
-      setCurrentLatDelta(region.latitudeDelta);
-    }
+    if (region?.latitudeDelta && isFinite(region.latitudeDelta)) setCurrentLatDelta(region.latitudeDelta);
   };
 
-  // lista de paragens: usa ordem otimizada **apenas se válida**
   const orderedStops = useMemo(() => {
     const order = state.waypointOrder;
     const N = state.stops.length;
-    const valid =
-      Array.isArray(order) &&
-      order.length === N &&
-      order.every((i) => Number.isInteger(i) && i >= 0 && i < N);
-    return valid ? order.map((i) => state.stops[i]) : state.stops;
+    const valid = Array.isArray(order) && order.length === N && order.every(i => Number.isInteger(i) && i >= 0 && i < N);
+    return valid ? order.map(i => state.stops[i]) : state.stops;
   }, [state.stops, state.waypointOrder]);
 
   const hasRouteReady = !!state.coords?.length;
 
   const handlePickStop = (p: { id: string; nome?: string; lat: number; lng: number }) => {
-    // evita duplicados por id
-    if (state.destination?.id === p.id || state.stops.some((s) => s.id === p.id)) {
+    if (state.destination?.id === p.id || state.stops.some(s => s.id === p.id)) {
       Alert.alert('Já adicionado', 'Esse ecoponto já faz parte da rota.');
       return;
     }
-    addStop({ id: p.id, nome: p.nome, lat: p.lat, lng: p.lng }); // contexto recalcúla auto
+    localHiddenIds.current.add(p.id); // 👈 anti-flicker
+    addStop({ id: p.id, nome: p.nome, lat: p.lat, lng: p.lng });
   };
 
-  const onBottomLayout = (e: LayoutChangeEvent) =>
-    setBottomH(Math.ceil(e.nativeEvent.layout.height));
+  const onBottomLayout = (e: LayoutChangeEvent) => setBottomH(Math.ceil(e.nativeEvent.layout.height));
 
-  // --- esconder pins neutros que já estão no trajeto (por id OU por proximidade a origem/paragens/dest) ---
-  const isStopId = (id: string) => state.stops.some((s) => s.id === id);
-  const isDestId = (id?: string) => !!(state.destination?.id === id || destRef.current?.id === id);
+  const stopIdSet = useMemo(() => new Set(state.stops.map(s => s.id)), [state.stops]);
+  const destId = state.destination?.id || destRef.current?.id;
   const isNearAnyTripPoint = (lat:number, lng:number) => {
     const here = { latitude: lat, longitude: lng };
-    // 100 m em km = 0.1
-    const NEAR_KM = 0.1;
+    const NEAR_KM = 0.1; // 100m
     if (state.origin && kmDistance(here, { latitude: state.origin.lat, longitude: state.origin.lng }) <= NEAR_KM) return true;
-    if (state.destination && kmDistance(here, { latitude: state.destination.lat, longitude: state.destination.lng }) <= NEAR_KM) return true;
-    if (!state.destination && destRef.current && kmDistance(here, { latitude: destRef.current.lat, longitude: destRef.current.lng }) <= NEAR_KM) return true;
-    for (const s of state.stops) {
-      if (kmDistance(here, { latitude: s.lat, longitude: s.lng }) <= NEAR_KM) return true;
-    }
+    const d = state.destination || destRef.current;
+    if (d && kmDistance(here, { latitude: d.lat, longitude: d.lng }) <= NEAR_KM) return true;
+    for (const s of state.stops) if (kmDistance(here, { latitude: s.lat, longitude: s.lng }) <= NEAR_KM) return true;
     return false;
   };
 
-  /** Enviar rota para Google/Apple Maps */
+  // ------- envio p/ app externa + notificação + tracking leve -------
+
+  function parseDurationToMinutes(label?: string): number | null {
+    if (!label) return null;
+    // Exemplos: "12 min" | "1 h 5 min"
+    const h = /(\d+)\s*h/.exec(label)?.[1];
+    const m = /(\d+)\s*min/.exec(label)?.[1];
+    const mins = (h ? parseInt(h,10)*60 : 0) + (m ? parseInt(m,10) : 0);
+    return Number.isFinite(mins) && mins > 0 ? mins : null;
+  }
+
   const sendToExternalMaps = async () => {
     const destToUse = state.destination || destRef.current;
     if (!state.origin || !destToUse) {
       Alert.alert('Rota incompleta', 'Define origem e destino.');
       return;
     }
-    const waypoints = orderedStops;
-    const mode = state.mode === 'walking' ? 'walking' : 'driving';
+    try {
+      const org = `${state.origin.lat},${state.origin.lng}`;
+      const dst = `${destToUse.lat},${destToUse.lng}`;
+      const wps = orderedStops.map(w => `${w.lat},${w.lng}`);
+      const isWalking = state.mode === 'walking';
 
-    const org = `${state.origin.lat},${state.origin.lng}`;
-    const dst = `${destToUse.lat},${destToUse.lng}`;
-    const wps = waypoints.map((w) => `${w.lat},${w.lng}`);
+      // ✅ Forçar WALKING → Google Maps (iOS & Android)
+      if (isWalking) {
+        const path = ['https://www.google.com/maps/dir', encodeURIComponent(org), ...wps.map(encodeURIComponent), encodeURIComponent(dst)].join('/');
+        const webUrl = `${path}/?travelmode=walking`;
+        const gScheme = ['comgooglemaps://?saddr=', encodeURIComponent(org), '&daddr=', encodeURIComponent(dst), '&directionsmode=walking'].join('');
+        const canG = await Linking.canOpenURL('comgooglemaps://');
+        await Linking.openURL(canG ? gScheme : webUrl);
+      } else {
+        // Driving
+        const base = 'https://www.google.com/maps/dir/?api=1';
+        const qs = [
+          `origin=${encodeURIComponent(org)}`,
+          `destination=${encodeURIComponent(dst)}`,
+          wps.length ? `waypoints=${encodeURIComponent(wps.join('|'))}` : '',
+          `travelmode=driving`,
+          'dir_action=navigate',
+        ].filter(Boolean).join('&');
+        await Linking.openURL(`${base}&${qs}`);
+      }
 
-    const gBase = 'https://www.google.com/maps/dir/?api=1';
-    const gParams = [
-      `origin=${encodeURIComponent(org)}`,
-      `destination=${encodeURIComponent(dst)}`,
-      wps.length ? `waypoints=${encodeURIComponent(wps.join('|'))}` : '',
-      `travelmode=${mode}`,
-      'dir_action=navigate',
-    ]
-      .filter(Boolean)
-      .join('&');
-    const googleUrl = `${gBase}&${gParams}`;
+      // Notificação local pelo ETA (+ 5 min) e tracking leve
+      const mins = parseDurationToMinutes(state.totalDurationText) ?? 15;
+      await NotificationsSvc.ensurePermissions();
+      await NotificationsSvc.scheduleETA(mins + 5, 'Avaliar ecopontos', 'Conseguiu concluir o trajeto? Toque para avaliar.');
 
-    const appleBase = 'http://maps.apple.com/';
-    const appleDaddr = [dst, ...wps.map((s) => `to:${s}`)].join('%20');
-    const dirflg = mode === 'walking' ? 'w' : 'd';
-    const appleUrl = `${appleBase}?saddr=${encodeURIComponent(org)}&daddr=${appleDaddr}&dirflg=${dirflg}`;
+      const stopTracking = await LocTracker.startProximityWatcher(
+        { latitude: destToUse.lat, longitude: destToUse.lng },
+        80,
+        () => { setEvaOpen(true); stopTracking?.(); }
+      );
 
-    if (Platform.OS === 'ios') {
-      const canApple = await Linking.canOpenURL('maps://');
-      if (canApple) return Linking.openURL(appleUrl.replace('http://', 'maps://'));
-      const canGApp = await Linking.canOpenURL('comgooglemaps://');
-      if (canGApp)
-        return Linking.openURL(
-          googleUrl.replace('https://www.google.com/maps', 'comgooglemaps://')
-        );
-      return Linking.openURL(googleUrl);
-    } else {
-      return Linking.openURL(googleUrl);
+      const startedAt = Date.now();
+      const sub = AppState.addEventListener('change', (s) => {
+        if (s === 'active') {
+          const elapsedMin = (Date.now() - startedAt) / 60000;
+          if (elapsedMin >= mins) setEvaOpen(true);
+        }
+      });
+
+      // 👇 marca que já enviou — isto habilita o botão "Concluir rota"
+      setHasSentToMap(true);
+
+      // opcional: devolver cleanup para sub
+      return () => sub.remove();
+    } catch (e:any) {
+      Alert.alert('Navegação', e?.message ?? 'Não foi possível abrir o mapa.');
     }
   };
 
-  // larguras do traço (dinâmicas via zoom)
   const W = widthForDelta(currentLatDelta);
-
-  // destino a exibir (state ou último válido)
   const destToShow = state.destination || destRef.current;
 
   return (
-    <View style={[styles.container, { backgroundColor: bg }]}>
+    <View style={[styles.container]}>
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()}>
           <Ionicons name="arrow-back" size={26} color="#fff" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Planeador de Rota</Text>
+        <TouchableOpacity onPress={() => { resetRoute?.(); setHasSentToMap(false); }}>
+          <Ionicons name="trash-outline" size={22} color="#fff" />
+        </TouchableOpacity>
       </View>
 
       {/* Controlo superior */}
       <View style={[styles.controls, { borderColor: border, backgroundColor: THEME.dark.bg }]}>
-        <TransportToggle value={state.mode} onChange={(m) => setMode(m)} />
+        <View style={styles.topRow}>
+          <TransportToggle value={state.mode} onChange={setMode} />
+          <RouteKPIs distance={state.totalDistanceText} duration={state.totalDurationText} mutedColor={muted} textColor={text} />
+        </View>
         <View style={styles.row}>
-          <TouchableOpacity
-            style={[styles.cta, { backgroundColor: BRAND.primary }]}
-            onPress={() => setPickerOpen(true)}
-          >
+          <TouchableOpacity style={[styles.cta, { backgroundColor: BRAND.primary }]} onPress={() => setPickerOpen(true)}>
             <Ionicons name="add-circle-outline" size={18} color="#fff" />
             <Text style={styles.ctaText}>Adicionar paragem</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.cta, { backgroundColor: BRAND.primary }]}
-            onPress={fitRoute}
-          >
+          <TouchableOpacity style={[styles.cta, { backgroundColor: BRAND.primary }]} onPress={fitRoute}>
             <Ionicons name="contract-outline" size={18} color="#fff" />
             <Text style={styles.ctaText}>Ajustar mapa</Text>
           </TouchableOpacity>
         </View>
-
-        <RouteKPIs
-          distance={state.totalDistanceText}
-          duration={state.totalDurationText}
-          mutedColor={muted}
-          textColor={text}
-        />
       </View>
 
       {/* Mapa */}
@@ -417,7 +439,7 @@ export default function PlaneadorRota() {
           longitudeDelta: 0.1,
         }}
       >
-        {/* Origem (tracksViewChanges ligado p/ render dinâmico estável) */}
+        {/* Origem */}
         {state.origin && (
           <Marker
             coordinate={{ latitude: state.origin.lat, longitude: state.origin.lng }}
@@ -429,11 +451,12 @@ export default function PlaneadorRota() {
           </Marker>
         )}
 
-        {/* Ecopontos (grandes), exceto os que já estão no trajeto (por id OU proximidade) */}
+        {/* Ecopontos (oculta se já no trajeto por id/proximidade ou se clicado agora) */}
         {pontos.map((p) => {
-          const skipById = isStopId(p.id) || isDestId(p.id);
-          const skipByNear = isNearAnyTripPoint(p.latitude, p.longitude);
-          if (skipById || skipByNear) return null;
+          if (localHiddenIds.current.has(p.id)) return null;
+          if (stopIdSet.has(p.id)) return null;
+          if (destId && p.id === destId) return null;
+          if (isNearAnyTripPoint(p.latitude, p.longitude)) return null;
           return (
             <Marker
               key={p.id}
@@ -442,27 +465,11 @@ export default function PlaneadorRota() {
               anchor={{ x: 0.5, y: 1 }}
             >
               <BigPin />
-              <Callout
-                onPress={() =>
-                  handlePickStop({ id: p.id, nome: p.nome, lat: p.latitude, lng: p.longitude })
-                }
-              >
+              <Callout onPress={() => handlePickStop({ id: p.id, nome: p.nome, lat: p.latitude, lng: p.longitude })}>
                 <View style={{ minWidth: 200 }}>
                   <Text style={{ fontWeight: '800' }}>{p.nome}</Text>
-                  {p.morada ? (
-                    <Text numberOfLines={1} style={{ opacity: 0.8 }}>
-                      {p.morada}
-                    </Text>
-                  ) : null}
-                  <View
-                    style={{
-                      marginTop: 8,
-                      backgroundColor: BRAND.primary,
-                      paddingVertical: 8,
-                      borderRadius: 10,
-                      alignItems: 'center',
-                    }}
-                  >
+                  {p.morada ? <Text numberOfLines={1} style={{ opacity: 0.8 }}>{p.morada}</Text> : null}
+                  <View style={{ marginTop: 8, backgroundColor: BRAND.primary, paddingVertical: 8, borderRadius: 10, alignItems: 'center' }}>
                     <Text style={{ color: '#fff', fontWeight: '800' }}>Adicionar paragem</Text>
                   </View>
                 </View>
@@ -471,10 +478,10 @@ export default function PlaneadorRota() {
           );
         })}
 
-        {/* Paragens (número atualiza porque tracksViewChanges está ativo) */}
+        {/* Paragens (número atualiza) */}
         {orderedStops.map((s, idx) => (
           <Marker
-            key={s.id}
+            key={`${s.id}-${idx}`}
             coordinate={{ latitude: s.lat, longitude: s.lng }}
             title={s.nome || `Paragem ${idx + 1}`}
             tracksViewChanges
@@ -483,7 +490,7 @@ export default function PlaneadorRota() {
           </Marker>
         ))}
 
-        {/* Destino — mostra SEMPRE (usa fallback do destRef se necessário) */}
+        {/* Destino (sempre visível) */}
         {destToShow && (
           <Marker
             coordinate={{ latitude: destToShow.lat, longitude: destToShow.lng }}
@@ -494,73 +501,64 @@ export default function PlaneadorRota() {
           </Marker>
         )}
 
-        {/* Rota — 3 camadas com largura dinâmica (mais fina) */}
+        {/* Rota */}
         {hasRouteReady && (
           <>
-            <Polyline
-              coordinates={state.coords!}
-              strokeWidth={W.outer}
-              strokeColor="rgba(0,0,0,0.95)"
-              geodesic
-              zIndex={1}
-            />
-            <Polyline
-              coordinates={state.coords!}
-              strokeWidth={W.mid}
-              strokeColor="rgba(255,255,255,0.85)"
-              geodesic
-              zIndex={2}
-            />
-            <Polyline
-              coordinates={state.coords!}
-              strokeWidth={W.inner}
-              strokeColor={BRAND.primary}
-              geodesic
-              zIndex={3}
-            />
+            <Polyline coordinates={state.coords!} strokeWidth={widthForDelta(currentLatDelta).outer} strokeColor="rgba(0,0,0,0.95)" geodesic zIndex={1} />
+            <Polyline coordinates={state.coords!} strokeWidth={widthForDelta(currentLatDelta).mid}   strokeColor="rgba(255,255,255,0.85)" geodesic zIndex={2} />
+            <Polyline coordinates={state.coords!} strokeWidth={widthForDelta(currentLatDelta).inner} strokeColor={BRAND.primary} geodesic zIndex={3} />
           </>
         )}
       </MapView>
 
       {/* Aba inferior */}
-      <View
-        onLayout={onBottomLayout}
-        style={[styles.bottomPanel, { backgroundColor: card, borderColor: border }]}
-      >
-        <StopList
-          origin={state.origin}
-          stops={orderedStops}
-          destination={destToShow || null}
-          onRemoveStop={(id) => removeStop(id)}
-        />
+      <View onLayout={onBottomLayout} style={[styles.bottomPanel, { backgroundColor: THEME.dark.bg, borderColor: border }]}>
+        <StopList origin={state.origin} stops={orderedStops} destination={destToShow || null} onRemoveStop={(id) => removeStop(id)} />
 
         {/* Enviar para o mapa */}
         <TouchableOpacity
-          style={[
-            styles.finishBtn,
-            { backgroundColor: BRAND.primary, opacity: destToShow ? 1 : 0.5 },
-          ]}
+          style={[styles.finishBtn, { backgroundColor: BRAND.primary, opacity: destToShow ? 1 : 0.5 }]}
           onPress={sendToExternalMaps}
           disabled={!destToShow}
         >
           <Ionicons name="map-outline" size={20} color="#fff" />
           <Text style={styles.finishText}>Enviar para o mapa</Text>
         </TouchableOpacity>
+
+        {/* 👇 NOVO: Concluir rota — só aparece depois de enviar para o mapa */}
+        {hasSentToMap && (
+          <TouchableOpacity
+            style={[styles.finishBtn, { backgroundColor: '#16a34a' }]}
+            onPress={() => setEvaOpen(true)}
+          >
+            <Ionicons name="checkmark-done-outline" size={20} color="#fff" />
+            <Text style={styles.finishText}>Concluir rota</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
+      {/* Modal de paragens */}
       <StopPickerModal
         visible={pickerOpen}
         onClose={() => setPickerOpen(false)}
-        onPick={(p) => handlePickStop(p)}
+        onPick={(p) => { handlePickStop(p); setPickerOpen(false); }}
+        excludeIds={[...state.stops.map(s => s.id), destToShow?.id].filter(Boolean) as string[]}
       />
+
+      {/* Modal de avaliação */}
+      {destToShow && (
+        <AvaliacaoModal
+          visible={evaOpen}
+          onClose={() => setEvaOpen(false)}
+          pontos={[...orderedStops, destToShow].map(p => ({ id: p.id, nome: (p as any).nome, lat: p.lat, lng: p.lng }))}
+        />
+      )}
     </View>
   );
 }
 
-// ---------- estilos ----------
-
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, backgroundColor: THEME.dark.bg },
   header: {
     backgroundColor: '#000',
     flexDirection: 'row',
@@ -568,32 +566,18 @@ const styles = StyleSheet.create({
     paddingTop: 52,
     paddingBottom: 14,
     paddingHorizontal: 16,
-    justifyContent: 'space-between',
     borderBottomWidth: 1,
     borderColor: '#111',
+    gap: 12,
   },
-  headerTitle: { color: '#fff', fontSize: 18, fontWeight: '800', alignItems: 'center', flex: 1, textAlign: 'center', marginRight: 26 },
+  headerTitle: { color: '#fff', fontSize: 18, fontWeight: '800', flex: 1, textAlign: 'center' },
   controls: { paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, gap: 8 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   row: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  cta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
+  cta: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10 },
   ctaText: { color: '#fff', fontWeight: '800' },
   map: { flex: 1 },
   bottomPanel: { borderTopWidth: 1, padding: 12, gap: 8 },
-  finishBtn: {
-    marginTop: 6,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 10,
-  },
+  finishBtn: { marginTop: 6, borderRadius: 12, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 10 },
   finishText: { color: '#fff', fontWeight: '900', fontSize: 16 },
 });

@@ -36,12 +36,12 @@ export const RouteKPIs = ({
 };
 
 const styles = StyleSheet.create({
-  wrap: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  wrap: { flexDirection: 'row', gap: 10, alignItems: 'center', padding: 6 },
   pill: {
     flexDirection: 'row',
     gap: 6,
     alignItems: 'center',
-    paddingHorizontal: 10,
+    paddingRight: 6,
     paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,

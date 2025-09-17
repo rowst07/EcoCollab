@@ -1,5 +1,4 @@
-// components/route/StopPickerModal.tsx
-import { BRAND, THEME } from '@/constants/Colors';
+import { BRAND, RESIDUE_COLORS, THEME } from '@/constants/Colors';
 import { useThemeColor } from '@/hooks/useThemeColor';
 import { subscribePontosRecolha, type PontoMarker } from '@/services/FirestoreService';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,13 +9,14 @@ type Props = {
   visible: boolean;
   onClose: () => void;
   onPick: (p: { id: string; nome?: string; lat: number; lng: number }) => void;
+  /** IDs a ocultar (já no trajeto) */
+  excludeIds?: string[];
 };
 
-export const StopPickerModal: React.FC<Props> = ({ visible, onClose, onPick }) => {
+export const StopPickerModal: React.FC<Props> = ({ visible, onClose, onPick, excludeIds = [] }) => {
   const text = useThemeColor('text');
   const muted = useThemeColor('textMuted');
   const border = useThemeColor('border');
-  const card = useThemeColor('card');
 
   const [loading, setLoading] = useState(true);
   const [pontos, setPontos] = useState<PontoMarker[]>([]);
@@ -28,12 +28,12 @@ export const StopPickerModal: React.FC<Props> = ({ visible, onClose, onPick }) =
     const unsub = subscribePontosRecolha({
       statusEq: 'aprovado',
       onData: (markers) => {
-        setPontos(markers.filter(m => !!m.latitude && !!m.longitude));
+        setPontos(markers.filter(m => !!m.latitude && !!m.longitude && !excludeIds.includes(m.id)));
         setLoading(false);
       }
     });
     return () => unsub();
-  }, [visible]);
+  }, [visible, excludeIds.join('|')]);
 
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -70,11 +70,25 @@ export const StopPickerModal: React.FC<Props> = ({ visible, onClose, onPick }) =
           ) : (
             <ScrollView style={{ maxHeight: 360 }}>
               {filtered.map(p => (
-                <View key={p.id} style={[styles.item, { borderColor: border }]}>
+                <View key={p.id} style={[styles.item, { borderColor: border }]}> 
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: text }]}>{p.nome}</Text>
                     {!!p.morada && <Text style={{ color: muted, fontSize: 12 }}>{p.morada}</Text>}
-                    {!!p.tipos?.length && <Text style={{ color: muted, fontSize: 12 }}>Tipos: {p.tipos.join(', ')}</Text>}
+                    {!!p.tipos?.length && (
+                      <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
+                        {p.tipos.map((tipo, idx) => (
+                          <View key={idx} style={{
+                            width: 16,
+                            height: 16,
+                            borderRadius: 8,
+                            backgroundColor: RESIDUE_COLORS[tipo] || BRAND.primary,
+                            borderWidth: 1,
+                            borderColor: '#fff',
+                            marginRight: 2,
+                          }} />
+                        ))}
+                      </View>
+                    )}
                   </View>
                   <TouchableOpacity
                     onPress={() => { onPick({ id: p.id, nome: p.nome, lat: p.latitude, lng: p.longitude }); onClose(); }}

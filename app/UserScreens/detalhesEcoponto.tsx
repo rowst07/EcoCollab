@@ -20,6 +20,7 @@ import {
 // 🔥 Firestore
 import { auth } from '@/firebase';
 import {
+  subscribeAvaliacaoResumo,
   subscribePontoRecolhaById,
   updatePontoFavorito,
   type PontoMarker
@@ -27,6 +28,9 @@ import {
 
 // 👉 Planeador interno (context)
 import { useRoutePlanner } from '@/services/RoutePlannerContext';
+
+// 👉 Modal de avaliações
+import { AvaliacoesModal } from '@/components/modals/AvaliaDetalhesModal';
 
 export default function DetalhesEcoponto() {
   const router = useRouter();
@@ -54,8 +58,15 @@ export default function DetalhesEcoponto() {
   const [loading, setLoading] = useState(true);
   const [favLoading, setFavLoading] = useState(false);
 
+  // ⭐ avaliação agregada
+  const [avgRating, setAvgRating] = useState<number | null>(null);
+  const [ratingCount, setRatingCount] = useState<number>(0);
+
+  // modal avaliações
+  const [ratingsOpen, setRatingsOpen] = useState(false);
+
   // Planeador de rotas (interno)
-  const { setDestination, addStop } = useRoutePlanner();
+  const { setDestination } = useRoutePlanner();
 
   // subscrição em tempo real ao documento
   useEffect(() => {
@@ -63,6 +74,16 @@ export default function DetalhesEcoponto() {
     const unsub = subscribePontoRecolhaById(pontoId, (p) => {
       setEco(p);
       setLoading(false);
+    });
+    return () => unsub();
+  }, [pontoId]);
+
+  // subscrição ao resumo de avaliações
+  useEffect(() => {
+    if (!pontoId) return;
+    const unsub = subscribeAvaliacaoResumo(pontoId, ({ avg, count }) => {
+      setAvgRating(avg);
+      setRatingCount(count);
     });
     return () => unsub();
   }, [pontoId]);
@@ -76,20 +97,17 @@ export default function DetalhesEcoponto() {
   const width = Dimensions.get('window').width;
   const height = Math.round((width * 9) / 16);
 
-  const renderEstrelas = (n?: number) => {
-    const val = Math.max(0, Math.min(5, Math.floor(n ?? 0)));
-    return (
-      <View style={{ flexDirection: 'row' }}>
-        {[1, 2, 3, 4, 5].map((i) => (
-          <Ionicons
-            key={i}
-            name={i <= val ? 'star' : 'star-outline'}
-            size={26}
-            color={BRAND.star}
-          />
-        ))}
-      </View>
-    );
+  // estrelas para média (com “meia” estrela)
+  const renderStarsAverage = (n?: number | null) => {
+    const val = typeof n === 'number' && isFinite(n) ? Math.max(0, Math.min(5, n)) : 0;
+    const stars = [];
+    for (let i = 1; i <= 5; i++) {
+      const diff = val - i;
+      const icon =
+        diff >= 0 ? 'star' : diff > -1 && diff > -0.75 ? 'star-half' : 'star-outline';
+      stars.push(<Ionicons key={i} name={icon as any} size={22} color={BRAND.star} />);
+    }
+    return <View style={{ flexDirection: 'row' }}>{stars}</View>;
   };
 
   const toggleFavorito = async () => {
@@ -140,6 +158,7 @@ export default function DetalhesEcoponto() {
         </View>
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
           <ActivityIndicator />
+          {/* ❌ NÃO chames hooks aqui; usa a variável 'muted' */}
           <Text style={{ color: muted, marginTop: 10 }}>A carregar…</Text>
         </View>
       </View>
@@ -167,6 +186,7 @@ export default function DetalhesEcoponto() {
   }
 
   const tipos = eco.tipos?.length ? eco.tipos : ['outros'];
+  const avgText = typeof avgRating === 'number' && isFinite(avgRating) ? avgRating.toFixed(1) : '–';
 
   return (
     <View style={{ flex: 1, backgroundColor: bg }}>
@@ -238,14 +258,23 @@ export default function DetalhesEcoponto() {
             ))}
           </View>
 
-          {/* Classificação (placeholder) */}
+          {/* Classificação (média em tempo real) */}
           <Text style={[styles.subTitle, { color: text }]}>Classificação</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 24 }}>
-            {renderEstrelas(eco.classificacao)}
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => ratingCount > 0 && setRatingsOpen(true)}
+            disabled={ratingCount === 0}
+            style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 24, opacity: ratingCount === 0 ? 0.6 : 1 }}
+          >
+            {renderStarsAverage(avgRating)}
             <Text style={[styles.classText, { color: text }]}>
-              {(eco.classificacao ?? 0).toFixed(1)}
+              {` ${avgText}`}
+              <Text style={{ color: muted }}>{`  (${ratingCount})`}</Text>
             </Text>
-          </View>
+            {ratingCount > 0 && (
+              <Ionicons name="chevron-forward" size={18} color={muted} style={{ marginLeft: 6 }} />
+            )}
+          </TouchableOpacity>
 
           {/* Ações */}
           <View style={styles.actionsCol}>
@@ -269,6 +298,14 @@ export default function DetalhesEcoponto() {
           </View>
         </View>
       </ScrollView>
+
+      {/* Modal de Avaliações */}
+      <AvaliacoesModal
+        visible={ratingsOpen}
+        onClose={() => setRatingsOpen(false)}
+        pontoId={eco.id}
+        pontoNome={eco.nome}
+      />
     </View>
   );
 }
