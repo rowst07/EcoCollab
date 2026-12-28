@@ -579,7 +579,7 @@ const styles = StyleSheet.create({
 
   // ---- Modal DatePicker ----
   modalBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: '#00000099',
   },
   modalSheet: {

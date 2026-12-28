@@ -481,9 +481,9 @@ const styles = StyleSheet.create({
 
   // Fullscreen viewer
   modalRoot: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: '#000000E6' },
+  modalBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: '#000000E6' },
   viewerImage: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
-  overlay: { ...StyleSheet.absoluteFillObject },
+  overlay: { ...StyleSheet.absoluteFill },
   viewerClose: { position: 'absolute', top: 46, right: 16, padding: 10 },
 
   navZone: {

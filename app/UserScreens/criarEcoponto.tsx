@@ -500,7 +500,7 @@ const styles = StyleSheet.create({
 
   // Modal base
   modalBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: '#00000099',
   },
   modalActions: {

@@ -129,7 +129,7 @@ export const MapModal: React.FC<MapModalProps> = ({
 
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: '#00000099' },
+  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: '#00000099' },
   sheet: {
     backgroundColor: '#18181B',
     borderTopLeftRadius: 16,

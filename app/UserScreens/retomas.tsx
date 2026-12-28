@@ -88,28 +88,7 @@ export default function Retomas() {
   const abrirDetalhes = (item: RetomaDoc) => {
     router.push({
       pathname: '/UserScreens/detalhesRetoma',
-      params: {
-        id: item.id,
-        nome: item.nome,
-        tipo: item.tipo,
-        pontos: item.pontos ?? 0,
-        icon: item.icon ?? '', // enviado mas pode ser ignorado se vazio
-        descricao: item.descricao ?? '',
-        quantidade: item.quantidade ?? '—',
-        local: item.local ?? '—',
-        lat: item.lat ?? undefined,
-        lng: item.lng ?? undefined,
-        estado: item.estado,
-        autor: item.criadoPorDisplay ?? 'Utilizador',
-        condicao: item.condicao ?? 'Usado',
-        entrega: item.entrega ?? 'Levantamento',
-        preferencias: item.preferencias ?? '—',
-        tags: (item.tags ?? []).join(','),
-        createdAt: item.dataCriacao ? '' : '',
-        validade: item.validade ?? undefined,
-        eMinha: auth.currentUser?.uid === item.criadoPor,
-        fotoUri: item.fotoUrl ?? '', // fallback visual imediato
-      },
+      params: { id: item.id },
     });
   };
 

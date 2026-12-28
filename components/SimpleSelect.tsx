@@ -144,6 +144,6 @@ const s = StyleSheet.create({
     alignItems: 'center'
   },
   touchOutside: {
-    ...StyleSheet.absoluteFillObject
+    ...StyleSheet.absoluteFill
   }
 });
